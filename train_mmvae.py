@@ -2,7 +2,7 @@ import torch
 import torch.utils.data
 from utils import*
 
-def train(epoch, model, optimizer, train_loader, num_samples, device, epochs, model_type, train_osd=False):
+def train(epoch, model, optimizer, train_loader, num_samples, device, epochs, model_type, d_target, temperature, train_osd=False):
     model.train()
     total_loss = 0
     for i, data in enumerate(train_loader):
@@ -27,7 +27,7 @@ def train(epoch, model, optimizer, train_loader, num_samples, device, epochs, mo
             if train_osd:
                 residual_col = data[2] 
                 strain_col = data[3]
-                loss, lpx_zs, kls, lpxz_ind, mse_loss, mse_cfm_loss, osd_enc, bin_means = model.moe_elbo_cgmvae_loss_train_osd(x_data, y, cfm, layer1_data, strain_col, residual_col)
+                loss, lpx_zs, kls, lpxz_ind, mse_loss, mse_cfm_loss, overlap_enc, corr_enc, bin_means = model.moe_elbo_cgmvae_loss_train_osd(x_data, y, cfm, layer1_data, strain_col, residual_col, d_target, temperature)
             else: 
                 loss, lpx_zs, kls, lpxz_ind, mse_loss, mse_cfm_loss, osd_enc, bin_means = model.moe_elbo_cgmvae_loss(x_data, y, cfm, layer1_data, strain_col, residual_col)
         
@@ -47,7 +47,7 @@ def train(epoch, model, optimizer, train_loader, num_samples, device, epochs, mo
     print(f'====> Epoch: {epoch:03d} Train loss: {total_loss:.4f}')
 
     #eturn total_loss / len(train_loader.dataset), lpx_zs, kls, lpxz_ind
-    return total_loss, lpx_zs, kls, lpxz_ind, mse_loss, mse_cfm_loss, osd_enc, bin_means
+    return total_loss, lpx_zs, kls, lpxz_ind, mse_loss, mse_cfm_loss, overlap_enc, corr_enc, bin_means
 
 def test(epoch, model, optimizer, test_loader, num_samples, device, output_path, dataset_abbrev, meta):
     model.train()

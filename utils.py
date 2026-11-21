@@ -9,6 +9,7 @@ from scipy.stats import spearmanr
 from torchvision import transforms
 from sklearn.metrics import roc_auc_score
 from sklearn.neighbors import KernelDensity
+from torch.utils.data import DataLoader, Dataset
 
 
 # constants defined in the mmvae paper (for clamping values)
@@ -38,6 +39,50 @@ def resize_img(img, refsize):
     img = img.view(batch_size, 1, 28, 28)
     img_padded = F.pad(img, (2, 2, 2, 2))
     return F.pad(img, (2, 2, 2, 2)).expand(img.size(0), *refsize)
+
+# build dataset 
+class PairedDataset(Dataset):
+    def __init__(self, paired_df, input_dims, label_col, cfm_col, dataset, residual_col, strain_col):
+        self.paired_df = paired_df
+        self.dataset = dataset
+        self.df1_layer1, self.x1, self.label1, self.cfm1, self.df2_layer1, self.x2, self.label2, self.cfm2, self.residuals, self.strain = load_pairedregion_data(paired_df, input_dims[0], input_dims[1], label_col, cfm_col, residual_col, strain_col)
+        self.residuals = numpyToTensor(self.residuals)
+        self.strain = self.strain
+        self.df1_layer1 = numpyToTensor(self.df1_layer1)
+        self.x1 = numpyToTensor(self.x1)
+        self.cfm1 = numpyToTensor(self.cfm1)
+        self.label1 = numpyToTensor(self.label1)
+
+        self.df2_layer1 = numpyToTensor(self.df2_layer1)
+        self.x2 = numpyToTensor(self.x2)
+        self.cfm2 = numpyToTensor(self.cfm2)
+        self.label2 = numpyToTensor(self.label2)
+
+    def __len__(self):
+        return len(self.paired_df)
+    def __getitem__(self, index):
+        return (self.df1_layer1[index], self.x1[index], self.label1[index], self.cfm1[index]), (self.df2_layer1[index], self.x2[index], self.label2[index], self.cfm2[index]), (self.residuals[index]), (self.strain[index])
+    
+def load_pairedregion_data(df, input_dim1, input_dim2, label_col, cfm_col, residual_col, strain_col):
+    x1 = df[list(df.columns[0:input_dim1])].values.astype('float32')
+    label1 = df[label_col].values
+    cfm1 = df[cfm_col].values
+    df1_layer1 = df[list(df.columns[0:input_dim1])].copy()
+    df1_layer1['cfm'] = cfm1
+    df1_layer1 = df1_layer1.values.astype('float32')
+
+    x2 = df[list(df.columns[4852:4852+input_dim2])].values.astype('float32') # CHANGE back to df.columns[4851:4851+input_dim2]
+    label2 = df[label_col].values
+    cfm2 = df[cfm_col].values
+    df2_layer1 = df[list(df.columns[4852:4852+input_dim2])].copy() # CHANGE BACK to df.columns[4851:4851+input_dim2]
+    df2_layer1['cfm'] = cfm2
+    df2_layer1 = df2_layer1.values.astype('float32')
+
+    residuals = df[residual_col].values
+    strain = df[strain_col].values
+
+    return df1_layer1, x1, label1, cfm1, df2_layer1, x2, label2, cfm2, residuals, strain
+
 
 def save_latent_space(model, epoch, data_loader, device, output_path, num_modalities):
     model.eval()
@@ -167,7 +212,6 @@ def compute_osd(df, projection_col='PP', bin_col='bin', bandwidth=0.1):
         'pairwise_D': D_list,
     }
 
-
 # writing a function that takes in LV and returns the OSD values
 def get_osd_from_latents(zss, label_col, residual_col, strain_col, latent_dim): 
     lv1 = zss[0].detach().cpu().numpy()
@@ -269,6 +313,106 @@ def get_osd_from_latents_torch(zss, label_col, residual_col, strain_col, latent_
     osd_val = rho_est * somers_est
 
     return torch.stack([projected_scores, bin_values], dim=1), osd_val
+
+def calc_single_osd(df_latents, bin_values, sus_anchor, res_anchor, d_target, temperature=0.5):
+    coords = torch.nan_to_num(df_latents, nan=0.0)
+
+    line_vec = res_anchor - sus_anchor
+    line_len_sq = torch.sum(line_vec ** 2) + 1e-8
+
+    relative_pos = coords - sus_anchor
+    dot_prod = torch.sum(relative_pos * line_vec, dim=1)
+    projected_scores = dot_prod / torch.sqrt(line_len_sq)
+
+    # replaces compute_osd function
+    unique_bins = torch.unique(bin_values).sort()[0]
+    bin_means = torch.stack([projected_scores[bin_values == b].mean() for b in unique_bins])
+
+    vx = (bin_means - torch.mean(bin_means))
+    vy = (unique_bins - torch.mean(unique_bins)).to(vx.device)
+
+    rho_est = torch.sum(vx * vy) / (torch.sqrt(torch.sum(vx ** 2)) * torch.sqrt(torch.sum(vy ** 2)) + 1e-8)
+
+    # Modifying to calculate somer's est using pairwise differences rather than differences between means 
+    soft_d_list = []
+    for i in range(len(unique_bins) - 1):
+        low_vals = projected_scores[bin_values == unique_bins[i]]
+        high_vals = projected_scores[bin_values == unique_bins[i + 1]]
+        pairwise_diff = high_vals[:, None] - low_vals[None, :]
+        soft_auc = torch.sigmoid(pairwise_diff / temperature).mean()
+        soft_d = 2.0 * soft_auc - 1.0
+        soft_d_list.append(soft_d)
+    somers_est = torch.stack(soft_d_list).mean()
+
+    # osd_val = rho_est * somers_est
+    
+    overlap_loss = (somers_est - d_target) **  2
+    corr_loss = 1 - rho_est
+
+    return overlap_loss, corr_loss, projected_scores
+
+def find_anchors(zss, residual_col, strain_col):
+    coords = zss
+    residual_array = np.array(residual_col)
+    strain_array = np.array(strain_col)
+    unique_strains = []
+    sorted_idx = np.argsort(residual_array) 
+    for s in strain_array[sorted_idx]:
+        if s not in unique_strains:
+            unique_strains.append(s)
+
+    strain_sus_label = unique_strains[0]
+    strain_res_label = unique_strains[-1]
+
+    mask_sus = torch.tensor(strain_array == strain_sus_label, device=coords.device)
+    mask_res = torch.tensor(strain_array == strain_res_label, device=coords.device)
+
+    sus_anchor = coords[mask_sus].mean(dim=0)
+    res_anchor = coords[mask_res].mean(dim=0)
+
+    return sus_anchor, res_anchor
+
+# Making new versions to separate osd into pearson's coefficient (optimized to 1) and Somer's D
+# approximation (not optimized to one)
+def get_osd_from_latents_torch_new(zss, label_col, cfm_col, residual_col, strain_col, d_target, temperature, state='train'):
+    overlap_vals = []
+    corr_vals = []
+    sus_avg = 0
+    res_avg = 0
+    projected_scores = []
+    if state == 'train':
+        list = zss 
+        comb = torch.cat(zss, dim=0)
+        labels = torch.as_tensor(np.tile(label_col,2), dtype=torch.float32)
+        cfm_both = torch.as_tensor(np.tile(cfm_col,2), dtype=torch.float32)
+        for zs in list:
+            sus_anchor, res_anchor = find_anchors(zs, residual_col, strain_col)
+            overlap_loss, corr_loss, projected_score = calc_single_osd(zs, torch.as_tensor(label_col, dtype=torch.float32, device="cuda:0"), sus_anchor, res_anchor, d_target, temperature)
+            overlap_vals.append(overlap_loss)
+            corr_vals.append(corr_loss)
+            sus_avg += sus_anchor 
+            res_avg += res_anchor
+            projected_scores.append(torch.stack((projected_score, torch.as_tensor(label_col, dtype=torch.float32, device="cuda:0")), dim=1))
+        overlap_loss, corr_loss, projected_score = calc_single_osd(comb, labels, sus_avg / len(list), res_avg / len(list), d_target, temperature)
+        projected_scores.append(torch.stack((projected_score, labels.to("cuda:0")), dim=1))
+        overlap_vals.append(overlap_loss)
+        corr_vals.append(corr_loss)
+        overall_overlap = torch.stack(overlap_vals).mean()
+        overall_corr = torch.stack(corr_vals).mean()
+        overlap_vals.append(overall_overlap)
+        corr_vals.append(overall_corr)
+    else:
+        list = [zss]
+        comb = zss
+        labels = torch.as_tensor(label_col, dtype=torch.float32)
+        cfm_both = torch.as_tensor(cfm_col, dtype=torch.float32)
+        sus_anchor, res_anchor = find_anchors(zss, residual_col, strain_col)
+        overall_overlap, overall_corr, projected_score = calc_single_osd(comb, labels, sus_anchor, res_anchor, d_target, temperature)
+        projected_scores = torch.stack((projected_score, labels), dim=1)
+        overlap_vals = [overall_overlap]
+        corr_vals = [overall_corr]
+    # return projected_scores, overall_overlap, overlap_vals, overall_corr, corr_vals, sus_avg / len(list), res_avg / len(list)
+    return projected_scores, overall_overlap, overall_corr
 
 def calc_osd_diff(projected_scores, label_col):
     bin_values = torch.as_tensor(label_col, dtype=torch.float32)

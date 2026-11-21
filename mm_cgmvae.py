@@ -116,8 +116,7 @@ class MM_CGMVAE(nn.Module):
 
         return encoder_loss / self.M, lpx_zs, kls, lpxz_ind, mse_loss, mse_cfm_loss, osd.detach().cpu().numpy(), bin_means
 
-    def moe_elbo_cgmvae_loss_train_osd(self, x_data, y_data, cfm, layer1_data, strain_col, residual_col):
-
+    def moe_elbo_cgmvae_loss_train_osd(self, x_data, y_data, cfm, layer1_data, strain_col, residual_col, d_target, temperature):
         qz_xs, zss, px_zs = self.forward(x_data, y_data, cfm)
 
         encoder_loss = 0.0
@@ -160,8 +159,10 @@ class MM_CGMVAE(nn.Module):
             kls.append(kl_loss.detach().cpu().numpy())
             lpx_zs.append(np.mean(recon_loss.detach().cpu().numpy()))
         
-            proj, osd = get_osd_from_latents_torch(zss, y_data.detach().cpu().numpy(), residual_col, strain_col, self.latent_dim)
-        return encoder_loss / self.M + ((1-osd) * 50), lpx_zs, kls, lpxz_ind, mse_loss, mse_cfm_loss, osd.detach().cpu().numpy(), bin_means
+            #proj, osd = get_osd_from_latents_torch(zss, y_data.detach().cpu().numpy(), residual_col, strain_col, self.latent_dim)
+            proj, overlap, corr = get_osd_from_latents_torch_new(zss, y_data.detach().cpu().numpy(), cfm.detach().cpu().numpy(), residual_col, strain_col, d_target, temperature, state='train')
+        #return encoder_loss / self.M + ((1-osd) * 50), lpx_zs, kls, lpxz_ind, mse_loss, mse_cfm_loss, osd.detach().cpu().numpy(), bin_means
+        return encoder_loss / self.M + overlap * 50 + corr * 50, lpx_zs, kls, lpxz_ind, mse_loss, mse_cfm_loss, overlap.detach().cpu().numpy(), corr.detach().cpu().numpy(), bin_means
         #return ((1-osd) * 20000), lpx_zs, kls, lpxz_ind, mse_loss, mse_cfm_loss, osd
     
     def reconstruct(self, data, output_path, epoch, dataset_abbrev, meta):
