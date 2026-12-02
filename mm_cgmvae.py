@@ -7,14 +7,17 @@ import torch.nn.functional as F
 from latent_regularizer import*
 
 class MM_CGMVAE(nn.Module):
-    def __init__(self, input_dim, hidden_dims, latent_dim, scales, num_classes, gmm_centers, gmm_std, ks_weight, cv_weight):
+    def __init__(self, input_dim, hidden_dims, latent_dim, scales, num_classes, model_type, gmm_centers, gmm_std, ks_weight, cv_weight):
         super(MM_CGMVAE, self).__init__()
         
         ## add parameter initializations in main class
         self.M = len(input_dim)
         vae_list = []
         for m in range(self.M):
-            vae_list.append(Autoencoder_CGMVAE(input_dim[m], input_dim[m], hidden_dims[m], latent_dim, num_classes))
+            if model_type == 'CGMVAE':
+                vae_list.append(Autoencoder_CGMVAE(input_dim[m], input_dim[m], hidden_dims[m], latent_dim, num_classes))
+            if model_type == 'VAE':
+                vae_list.append(Autoencoder_VAE(input_dim[m], input_dim[m], hidden_dims[m], latent_dim))
         self.vaes = nn.ModuleList(vae_list)
 
         for i, vae in enumerate(self.vaes):
@@ -45,6 +48,7 @@ class MM_CGMVAE(nn.Module):
         # zss stores the latent samples taken from each modality (num samples x batch size)
         zss = []
         ys = []
+        logsigmas = []
         # px_zs computes the cross-modal likelihood matrix. 
         # ex. cross modal elements are computed by taking samples from one encoder and using the other modalities decoder
         px_zs = [[None for num in range(self.M)] for num in range(self.M)]
@@ -54,10 +58,11 @@ class MM_CGMVAE(nn.Module):
             # px_z is the self-reconstruction likelihood (diagonal of px_zs)
             # zs is the latent samples 
             #print(y[m].shape)
-            qz_x, px_z, zs = vae(x[m], y, cfm, lifespan) 
+            qz_x, px_z, zs, logsigma = vae(x[m], y, cfm, lifespan) 
             qz_xs.append(qz_x)
             zss.append(zs)
             ys.append(y)
+            logsigmas.append(logsigma)
             px_zs[m][m] = px_z
         
         # cross-modal decoding 
@@ -67,7 +72,7 @@ class MM_CGMVAE(nn.Module):
                     mean, scale = vae.decode(zs, y)
                     px_zs[e][d] = vae.px_z(mean, scale)
         
-        return qz_xs, zss, px_zs
+        return qz_xs, zss, px_zs, logsigmas
     
     #def moe_elbo_cgmvae_loss(self, x_data, y_data, beta, gmm_centers, gmm_std, ks_weight, cv_weight, K=1):
     def moe_elbo_cgmvae_loss(self, x_data, y_data, cfm, lifespan, layer1_data, beta, d_target, temperature):
@@ -196,6 +201,73 @@ class MM_CGMVAE(nn.Module):
             "bin_means": bin_means, 
             "endpoints": torch.stack([sus, res], dim=0)
         }
+
+    def moe_elbo_vae_loss(self, x_data, y_data, cfm, lifespan, layer1_data, beta, d_target, temperature):
+        qz_xs, zss, px_zs, logsigmas = self.forward(x_data, y_data, cfm, lifespan)
+        encoder_loss = 0.0
+        kls = []
+        lpx_zs = []
+        lpxz_ind = []
+
+        mse_loss = []
+        mse_cfm_loss = []
+        mse_lifespan_loss = []
+
+        bin_means = []
+
+        for encoder in range(self.M):
+            z_r = zss[encoder]
+
+            mu = z_r
+            logvar = logsigmas[encoder]
+            prior_mean = torch.tensor([ 6.4791529, 14.62007832, 4.0321147, -2.03427168, 0.64734837, -8.34248918, 13.05364219,
+                                            -2.34621337, 7.08688432, 10.69098765], device=mu.device, dtype=mu.dtype)
+            prior_var = torch.tensor([36.0], device=mu.device, dtype=mu.dtype)
+            # Standard, closed-form KL loss for Vanilla VAE where prior is N(prior_mean, prior_var)'
+            # var = torch.exp(logvar) 
+            # kl = 0.5 * torch.sum(var / prior_var + (mu - prior_mean)**2 / prior_var - 1 + torch.log(prior_var / var), dim=1)  # Sum over latent dimensions
+            kl = (- 0.5 * (1.0 + logvar - torch.log(prior_var) - ((mu - prior_mean).pow(2) + logvar.exp()) / prior_var)).sum(dim=1)
+            kl_loss = kl.mean() # Averaged over batch_size
+            # track bin means for epoch 
+            bin_means.append(torch.stack([z_r[y_data == label].mean(dim=0) for label in torch.unique(y_data)]).detach().cpu().numpy())
+            
+            recon_loss = 0.0
+            for m in range(self.M):
+                criterion_mse = nn.MSELoss(reduction='none')
+                rec_data_loss = criterion_mse(px_zs[encoder][m].loc, layer1_data[m])
+                scale = self.vaes[m].like_scale
+                loss_count = rec_data_loss.mean(dim=0)[0:-2].mean()
+                loss_cfm = rec_data_loss.mean(dim=0)[-2]
+                loss_lifespan = rec_data_loss.mean(dim=0)[-1]
+                mse_loss.append(loss_count.detach().cpu().numpy())
+                mse_cfm_loss.append(loss_cfm.detach().cpu().numpy())
+                mse_lifespan_loss.append(loss_lifespan.detach().cpu().numpy())
+
+                total_recon = loss_count + loss_cfm + loss_lifespan
+                recon_loss += total_recon * scale
+                lpxz_ind.append(total_recon.detach().cpu().numpy() * scale)
+            
+            encoder_loss += recon_loss / self.M + kl_loss * beta
+            kls.append((kl_loss * beta).detach().cpu().numpy())
+            lpx_zs.append(np.mean(recon_loss.detach().cpu().numpy()))
+
+            with torch.no_grad():
+                _, overall_overlap, overlap_vals, overall_corr, corr_vals, sus, res = get_osd_from_latents_torch_new(zss, y_data.detach().cpu().numpy(), cfm.detach().cpu().numpy(), d_target, temperature, state='train')
+        return {
+                "overall_loss": encoder_loss / self.M,
+                "lpx_zs": lpx_zs, 
+                "kls": kls, 
+                "lpxz_ind": lpxz_ind, 
+                "mse_loss": mse_loss, 
+                "mse_cfm_loss": mse_cfm_loss, 
+                "mse_lifespan_loss": mse_lifespan_loss, 
+                "overall_overlap": overall_overlap, 
+                "overlap_vals": overlap_vals,
+                "overall_corr": overall_corr, 
+                "corr_vals": corr_vals,
+                "bin_means": bin_means, 
+                "endpoints": torch.stack([sus, res], dim=0)
+                }
     
     def reconstruct(self, data, output_path, epoch, dataset_abbrev, physio_cols, mode, d_target, temperature):
         device = next(self.parameters()).device

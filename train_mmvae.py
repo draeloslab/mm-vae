@@ -32,14 +32,20 @@ def train(epoch, model, optimizer, train_loader, num_samples, device, epochs, mo
 
         optimizer.zero_grad()
 
-        osd_enc = None
         if model_type == 'CGMVAE':
             if train_osd:
                 #loss, lpx_zs, kls, lpxz_ind, mse_loss, mse_cfm_loss, mse_lifespan_loss, osd_enc, osd_vals, bin_means, endpoints = model.moe_elbo_cgmvae_loss_train_osd(x_data, y, cfm, lifespan, layer1_data, beta, mode, osd_weight)
                 output = model.moe_elbo_cgmvae_loss_train_osd(x_data, y, cfm, lifespan, layer1_data, beta, mode, osd_weight, d_target, temperature)
             else: 
                 output = model.moe_elbo_cgmvae_loss(x_data, y, cfm, lifespan, layer1_data, beta, d_target, temperature)
-
+        elif model_type == 'VAE':
+            beta = 1
+            output = model.moe_elbo_vae_loss(x_data, y, cfm, lifespan, layer1_data, beta, d_target, temperature)
+            assert not output['overall_corr'].requires_grad, "overlap tracking gradients"
+            assert not output['overall_overlap'].requires_grad, "overlap tracking gradients"
+            assert output['overall_corr'].grad_fn is None, "loss term is attached to a computational graph"
+            assert output['overall_overlap'].grad_fn is None, "loss term is attached to a computational graph"
+            print("assertion passed")
         loss = output['overall_loss']
         total_loss += loss.item()
         

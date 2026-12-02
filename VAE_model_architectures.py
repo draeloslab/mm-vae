@@ -96,8 +96,82 @@ class Autoencoder_CGMVAE(nn.Module):
         scale = torch.tensor(0.75).to(u.device)
         px_z = self.px_z(reconstruction, scale)
         #return mu, logsigma, z, reconstruction
-        return qz_x, px_z, z
+        return qz_x, px_z, z, logsigma
 
+class Autoencoder_VAE(nn.Module):
+    #standard VAE
+    def __init__(self, D_in, D_out, hidden_dims=[128, 64, 32],  dim_code=10):
+        # initialize posterior 
+        self.qz_x = dist.Normal
+        self.px_z = dist.Normal 
+
+        super(Autoencoder_VAE, self).__init__()
+        self.dim_code = dim_code
+
+        encoder_dims = [D_in + 2] + hidden_dims
+        self.encoder1 = self.build_mlp_encoder(encoder_dims)
+
+        last_hidden = hidden_dims[-1] if hidden_dims else D_in + 2
+        self.mu = nn.Linear(last_hidden, dim_code)
+        self.logsigma = nn.Linear(last_hidden, dim_code)
+
+        decoder_dims = [dim_code] + hidden_dims[::-1] + [D_out + 2]
+        self.decoder = self.build_mlp_decoder(decoder_dims)
+
+    def build_mlp_encoder(self, dims):
+        layers = []
+        for i in range(len(dims) - 1):
+            layers.append(nn.Linear(dims[i], dims[i+1]))
+            layers.append(nn.BatchNorm1d(dims[i+1]))
+            layers.append(nn.Sigmoid())
+        return nn.Sequential(*layers)
+
+    def build_mlp_decoder(self, dims):
+            layers = []
+            for i in range(len(dims) - 1):
+                layers.append(nn.Linear(dims[i], dims[i+1]))
+                layers.append(nn.Sigmoid())
+                layers.append(nn.BatchNorm1d(dims[i+1]))
+            return nn.Sequential(*layers)
+
+    def gaussian_sampler(self, mu, logvar):
+        std = torch.exp(0.5 * logvar)
+        eps = torch.randn_like(std)
+        return mu, std, mu + eps * std
+
+    def encode(self, x, y, cfm, lifespan):
+        cfm = cfm.view(cfm.size(0),1)
+        lifespan = lifespan.view(lifespan.size(0), 1)
+        if x.dtype != cfm.dtype:
+            cfm = cfm.to(x.dtype)
+            lifespan = lifespan.to(x.dtype)
+        x = torch.cat((x, cfm, lifespan), dim=1)
+        x = self.encoder1(x)
+        mu, logvar = self.mu(x),self.logsigma(x)
+        mu, std, z = self.gaussian_sampler(mu, logvar)
+        return mu, logvar, z, y, cfm
+
+    def decode(self, x, y):
+        reconstruction = self.decoder(x)
+        scale = torch.tensor(0.75).to(x.device)
+        return reconstruction, scale
+
+    def forward(self, x, y, cfm, lifespan):
+        cfm = cfm.view(cfm.size(0),1)
+        lifespan = lifespan.view(lifespan.size(0), 1)
+        if x.dtype != cfm.dtype:
+            cfm = cfm.to(x.dtype)
+            lifespan = lifespan.to(x.dtype)
+        x = torch.cat((x, cfm, lifespan), dim=1)
+        x = self.encoder1(x)
+        mu, logvar = self.mu(x),self.logsigma(x)
+        mu, std, z = self.gaussian_sampler(mu, logvar)
+        recon, scale = self.decode(z, y)
+        qz_x = self.qz_x(mu, std)
+        px_z = self.px_z(recon, scale)
+        #return mu, logsigma, z, reconstruction
+        return qz_x, px_z, z, logvar
+        
 # non-modular original version
 
 # class Autoencoder_CGMVAE(nn.Module):
@@ -263,69 +337,69 @@ class Autoencoder_GMVAE(nn.Module):
         reconstruction = self.decoder(z)
         return mu, logsigma, z, reconstruction
     
-class Autoencoder_VAE(nn.Module):
-    #standard VAE
-    def __init__(self, D_in, D_out, H1=128, H2=64, H3=32, dim_code=10):
-        super(Autoencoder_VAE, self).__init__()
-        self.dim_code = dim_code
-        # Encoder
-        self.encoder = nn.Sequential(
-            nn.Linear(D_in + 1, H1),  # + 1 for cfm 
-            nn.BatchNorm1d(H1),
-            nn.Sigmoid(),
-            nn.Linear(H1, H2),
-            nn.BatchNorm1d(H2),
-            nn.Sigmoid(),
-            nn.Linear(H2, H3),
-            nn.BatchNorm1d(H3),
-            nn.Sigmoid())
+# class Autoencoder_VAE(nn.Module):
+#     #standard VAE
+#     def __init__(self, D_in, D_out, H1=128, H2=64, H3=32, dim_code=10):
+#         super(Autoencoder_VAE, self).__init__()
+#         self.dim_code = dim_code
+#         # Encoder
+#         self.encoder = nn.Sequential(
+#             nn.Linear(D_in + 2, H1),  # + 2 for cfm and lifespan
+#             nn.BatchNorm1d(H1),
+#             nn.Sigmoid(),
+#             nn.Linear(H1, H2),
+#             nn.BatchNorm1d(H2),
+#             nn.Sigmoid(),
+#             nn.Linear(H2, H3),
+#             nn.BatchNorm1d(H3),
+#             nn.Sigmoid())
         
-        self.mu = nn.Sequential(nn.Linear(H3, dim_code), nn.BatchNorm1d(dim_code)) # BatchNorm done to stablize training
-        self.logvar = nn.Sequential(nn.Linear(H3, dim_code), nn.BatchNorm1d(dim_code))
+#         self.mu = nn.Sequential(nn.Linear(H3, dim_code), nn.BatchNorm1d(dim_code)) # BatchNorm done to stablize training
+#         self.logvar = nn.Sequential(nn.Linear(H3, dim_code), nn.BatchNorm1d(dim_code))
         
-        # Decoder
-        self.decoder = nn.Sequential(
-            nn.Linear(dim_code, H3),
-            nn.Sigmoid(),
-            nn.BatchNorm1d(H3),
-            nn.Linear(H3, H2),
-            nn.Sigmoid(),
-            nn.BatchNorm1d(H2),
-            nn.Linear(H2, H1),
-            nn.Sigmoid(),
-            nn.BatchNorm1d(H1),
-            nn.Linear(H1, D_out + 1),  # Reconstructing x + cfm
-            nn.Sigmoid(),
-            nn.BatchNorm1d(D_out + 1))
+#         # Decoder
+#         self.decoder = nn.Sequential(
+#             nn.Linear(dim_code, H3),
+#             nn.Sigmoid(),
+#             nn.BatchNorm1d(H3),
+#             nn.Linear(H3, H2),
+#             nn.Sigmoid(),
+#             nn.BatchNorm1d(H2),
+#             nn.Linear(H2, H1),
+#             nn.Sigmoid(),
+#             nn.BatchNorm1d(H1),
+#             nn.Linear(H1, D_out + 2),  # Reconstructing x + cfm + lifespan
+#             nn.Sigmoid(),
+#             nn.BatchNorm1d(D_out + 2))
 
-    def gaussian_sampler(self, mu, logvar):
-        std = torch.exp(0.5 * logvar)
-        eps = torch.randn_like(std)
-        return mu + eps * std
+#     def gaussian_sampler(self, mu, logvar):
+#         std = torch.exp(0.5 * logvar)
+#         eps = torch.randn_like(std)
+#         return mu + eps * std
 
-    def encode(self, x, y, cfm):
-        cfm = cfm.view(cfm.size(0),1)
-        if x.dtype != cfm.dtype:
-            cfm = cfm.to(x.dtype)
-        x = torch.cat((x, cfm), dim=1)
-        x = self.encoder(x)
-        mu, logvar = self.mu(x),self.logvar(x)
-        z = self.gaussian_sampler(mu, logvar)
-        return mu, logvar, z
+#     def encode(self, x, y, cfm):
+#         cfm = cfm.view(cfm.size(0),1)
+#         if x.dtype != cfm.dtype:
+#             cfm = cfm.to(x.dtype)
+#         x = torch.cat((x, cfm), dim=1)
+#         x = self.encoder(x)
+#         mu, logvar = self.mu(x),self.logvar(x)
+#         z = self.gaussian_sampler(mu, logvar)
+#         return mu, logvar, z
 
-    def decode(self, x, y):
-        return self.decoder(x)
+#     def decode(self, x, y):
+#         return self.decoder(x)
 
-    def forward(self, x, y, cfm):
-        cfm = cfm.view(cfm.size(0),1)
-        if x.dtype != cfm.dtype:
-            cfm = cfm.to(x.dtype)
-        x = torch.cat((x, cfm), dim=1)
-        x = self.encoder(x)
-        mu, logvar = self.mu(x),self.logvar(x)
-        z = self.gaussian_sampler(mu, logvar)
-        recon = self.decode(z, y)
-        return mu, logvar, z, recon
+#     def forward(self, x, y, cfm):
+#         cfm = cfm.view(cfm.size(0),1)
+#         if x.dtype != cfm.dtype:
+#             cfm = cfm.to(x.dtype)
+#         x = torch.cat((x, cfm), dim=1)
+#         x = self.encoder(x)
+#         mu, logvar = self.mu(x),self.logvar(x)
+#         z = self.gaussian_sampler(mu, logvar)
+#         recon = self.decode(z, y)
+#         return mu, logvar, z, recon
     
 class Autoencoder_CVAE(nn.Module):
     #standard VAE with conditional layer

@@ -4,13 +4,13 @@ import torch.optim as optim
 import torch.nn.functional as F
 
 class simple_mlp(nn.Module):
-    def __init__(self, latent_dim=5, hidden_dim=20):
+    def __init__(self, latent_dim=5, hidden_dim=15):
         super(simple_mlp, self).__init__()
         self.latent_dim = latent_dim
         #self.fc1 = nn.Linear(latent_dim + 1, 20)
         self.fc1 = nn.Linear(latent_dim, hidden_dim)
         self.tanh1 = nn.Tanh()
-        #self.dropout = nn.Dropout(p=0.5)
+        #self.dropout = nn.Dropout(p=0.2)
         #self.relu = nn.ReLU()]
         self.fc2 = nn.Linear(hidden_dim, 1)
         #self.tanh2 = nn.Tanh()
