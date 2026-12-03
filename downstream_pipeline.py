@@ -124,7 +124,7 @@ class ExperimentConfig:
     trajectories_dirname: str = "reconstructed_pairs"
     reverse_trajectories_dirname: str = "reconstructed_pairs_reverse"
     original_space_dirname: str = "reconstructed_pairs_hd"
-    gene_lists_dirname: str = "Gene_lists_0.75_20_pairs"
+    gene_lists_dirname: str = "Gene_lists_0.75"
     ig_dirname: str = "interpretability_outputs"
 
     @property
@@ -1093,14 +1093,21 @@ def curate_gene_lists_for_pair(
         columns=original_data.columns,
     )
 
+    with open ('/home/nghayes/latent-space-trajectories/rp_weight_matrix.pkl', 'wb') as file:
+        pickle.dump(W_df, file)
+
     gene_max_eff_corr = defaultdict(float)
     gene_occurrences = defaultdict(int)
+
+    top_genes_per_feature = defaultdict(list)
 
     for latent_gene_feature, row in W_df.iterrows():
         top_genes = get_top_gene_indices_by_percentile(
             row,
             percentile_cutoff=cfg.percentile_cutoff,
         )
+
+        top_genes_per_feature[latent_gene_feature] = top_genes
 
         cfm_corr = reduced_corr.get(latent_gene_feature, np.nan)
 
@@ -1115,6 +1122,9 @@ def curate_gene_lists_for_pair(
 
             if abs(eff_corr) > abs(gene_max_eff_corr[gene]):
                 gene_max_eff_corr[gene] = eff_corr
+
+    with open ('/home/nghayes/latent-space-trajectories/top_genes_per_feature.pkl', 'wb') as file:
+        pickle.dump(top_genes_per_feature, file)
 
     c1_orig, c2_orig = set(), set()
 
