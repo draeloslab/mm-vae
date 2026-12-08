@@ -19,14 +19,14 @@ class Autoencoder_CGMVAE(nn.Module):
         self.num_gaussian = num_gaussian
         self.label = nn.Embedding(num_gaussian, 1)
 
-        encoder_dims = [D_in + 3] + hidden_dims
+        encoder_dims = [D_in + 1] + hidden_dims
         self.encoder1 = self.build_mlp_encoder(encoder_dims)
 
-        last_hidden = hidden_dims[-1] if hidden_dims else D_in + 3
+        last_hidden = hidden_dims[-1] if hidden_dims else D_in + 1
         self.mu = nn.Linear(last_hidden, num_gaussian * dim_code)
         self.logsigma = nn.Linear(last_hidden, num_gaussian * dim_code)
 
-        decoder_dims = [dim_code + 1] + hidden_dims[::-1] + [D_out + 2]
+        decoder_dims = [dim_code + 1] + hidden_dims[::-1] + [D_out]
         self.decoder = self.build_mlp_decoder(decoder_dims)
 
     def build_mlp_encoder(self, dims):
@@ -54,20 +54,20 @@ class Autoencoder_CGMVAE(nn.Module):
         z = mu_k + eps * sigma_k
         return mu_k, sigma_k, z
         
-    def encode(self, x, y, cfm, lifespan):
-        cfm = cfm.view(cfm.size(0),1)
-        lifespan = lifespan.view(lifespan.size(0), 1)
-        if x.dtype != cfm.dtype:
-            cfm = cfm.to(x.dtype)
-            lifespan = lifespan.to(x.dtype)
-        x = torch.cat((x, cfm, lifespan), dim=1)
+    def encode(self, x, y):
+        # cfm = cfm.view(cfm.size(0),1)
+        # lifespan = lifespan.view(lifespan.size(0), 1)
+        # if x.dtype != cfm.dtype:
+        #     cfm = cfm.to(x.dtype)
+        #     lifespan = lifespan.to(x.dtype)
+        # x = torch.cat((x, cfm, lifespan), dim=1)
         y_emb = self.label(y)
         y_emb = y_emb.view(y_emb.size(0),1)
         x = torch.cat((x, y_emb), dim=1)
         x = self.encoder1(x)
         mu, logsigma = self.mu(x).view(-1, self.num_gaussian, self.dim_code), self.logsigma(x).view(-1, self.num_gaussian, self.dim_code) 
         mu, logsigma, z = self.gaussian_sampler(mu, logsigma, y)
-        return mu, logsigma, z, y, cfm
+        return mu, logsigma, z, y
     
     def decode(self, x, y):
         y_emb = self.label(y)
@@ -77,13 +77,13 @@ class Autoencoder_CGMVAE(nn.Module):
         scale = torch.tensor(0.75).to(x.device)
         return reconstruction, scale
     
-    def forward(self, x, y, cfm, lifespan):
-        cfm = cfm.view(cfm.size(0),1)
-        lifespan = lifespan.view(lifespan.size(0), 1)
-        if x.dtype != cfm.dtype:
-            cfm = cfm.to(x.dtype)
-            lifespan = lifespan.to(x.dtype)
-        x = torch.cat((x, cfm, lifespan), dim=1)
+    def forward(self, x, y):
+        # cfm = cfm.view(cfm.size(0),1)
+        # lifespan = lifespan.view(lifespan.size(0), 1)
+        # if x.dtype != cfm.dtype:
+        #     cfm = cfm.to(x.dtype)
+        #     lifespan = lifespan.to(x.dtype)
+        # x = torch.cat((x, cfm, lifespan), dim=1)
         y_emb = self.label(y)
         y_emb = y_emb.view(y_emb.size(0),1)
         x = torch.cat((x, y_emb), dim=1)
@@ -108,14 +108,14 @@ class Autoencoder_VAE(nn.Module):
         super(Autoencoder_VAE, self).__init__()
         self.dim_code = dim_code
 
-        encoder_dims = [D_in + 2] + hidden_dims
+        encoder_dims = [D_in] + hidden_dims
         self.encoder1 = self.build_mlp_encoder(encoder_dims)
 
-        last_hidden = hidden_dims[-1] if hidden_dims else D_in + 2
+        last_hidden = hidden_dims[-1] if hidden_dims else D_in
         self.mu = nn.Linear(last_hidden, dim_code)
         self.logsigma = nn.Linear(last_hidden, dim_code)
 
-        decoder_dims = [dim_code] + hidden_dims[::-1] + [D_out + 2]
+        decoder_dims = [dim_code] + hidden_dims[::-1] + [D_out]
         self.decoder = self.build_mlp_decoder(decoder_dims)
 
     def build_mlp_encoder(self, dims):
@@ -139,30 +139,31 @@ class Autoencoder_VAE(nn.Module):
         eps = torch.randn_like(std)
         return mu, std, mu + eps * std
 
-    def encode(self, x, y, cfm, lifespan):
-        cfm = cfm.view(cfm.size(0),1)
-        lifespan = lifespan.view(lifespan.size(0), 1)
-        if x.dtype != cfm.dtype:
-            cfm = cfm.to(x.dtype)
-            lifespan = lifespan.to(x.dtype)
-        x = torch.cat((x, cfm, lifespan), dim=1)
+    def encode(self, x, y):
+        # cfm = cfm.view(cfm.size(0),1)
+        # lifespan = lifespan.view(lifespan.size(0), 1)
+        # if x.dtype != cfm.dtype:
+        #     cfm = cfm.to(x.dtype)
+        #     lifespan = lifespan.to(x.dtype)
+        # x = torch.cat((x, cfm, lifespan), dim=1)
         x = self.encoder1(x)
         mu, logvar = self.mu(x),self.logsigma(x)
         mu, std, z = self.gaussian_sampler(mu, logvar)
-        return mu, logvar, z, y, cfm
+        # return mu, std, z, y, cfm
+        return mu, std, z, y
 
     def decode(self, x, y):
         reconstruction = self.decoder(x)
         scale = torch.tensor(0.75).to(x.device)
         return reconstruction, scale
 
-    def forward(self, x, y, cfm, lifespan):
-        cfm = cfm.view(cfm.size(0),1)
-        lifespan = lifespan.view(lifespan.size(0), 1)
-        if x.dtype != cfm.dtype:
-            cfm = cfm.to(x.dtype)
-            lifespan = lifespan.to(x.dtype)
-        x = torch.cat((x, cfm, lifespan), dim=1)
+    def forward(self, x, y):
+        # cfm = cfm.view(cfm.size(0),1)
+        # lifespan = lifespan.view(lifespan.size(0), 1)
+        # if x.dtype != cfm.dtype:
+        #     cfm = cfm.to(x.dtype)
+        #     lifespan = lifespan.to(x.dtype)
+        # x = torch.cat((x, cfm, lifespan), dim=1)
         x = self.encoder1(x)
         mu, logvar = self.mu(x),self.logsigma(x)
         mu, std, z = self.gaussian_sampler(mu, logvar)

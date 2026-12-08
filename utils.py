@@ -49,9 +49,9 @@ def assign_cfc_bins(df, cfc_col, num_classes, bin_col='cfc_bin'):
 
 # data loader
 class PairedDataset(Dataset):
-    def __init__(self, paired_df, input_dims, label_col, cfm_col, life_col, mouse_id_col, diet_col):
+    def __init__(self, paired_df, input_dims, label_col, cfm_col, life_col, mouse_id_col, diet_col, cfm_input, lifespan_input):
         self.x1, self.df1_layer1, self.x2, self.df2_layer1, self.label, self.cfm, self.lifespan, self.mouse_id, self.diet = \
-            self._prepare_tensors(paired_df, input_dims, label_col, cfm_col, life_col, mouse_id_col, diet_col)
+            self._prepare_tensors(paired_df, input_dims, label_col, cfm_col, life_col, mouse_id_col, diet_col, cfm_input, lifespan_input)
 
     def __len__(self):
         return self.x1.shape[0]
@@ -64,7 +64,7 @@ class PairedDataset(Dataset):
         )
 
     @staticmethod
-    def _prepare_tensors(df, input_dims, label_col, cfm_col, life_col, mouse_id_col, diet_col):
+    def _prepare_tensors(df, input_dims, label_col, cfm_col, life_col, mouse_id_col, diet_col, cfm_input, lifespan_input):
         x1 = df.iloc[:, 1 : input_dims[0] + 1].to_numpy(dtype=np.float32) # extracts only genetic data 
         x2 = df.iloc[:, input_dims[0] + 3 : input_dims[0] + 3 + input_dims[1]].to_numpy(dtype=np.float32) # only extracts physiological data 
         
@@ -76,8 +76,16 @@ class PairedDataset(Dataset):
 
         cfm_col_vec = cfm.reshape(-1, 1)
         lifespan_col_vec = lifespan.reshape(-1, 1)
-        df1_layer1 = np.concatenate([x1, cfm_col_vec, lifespan_col_vec], axis=1)
-        df2_layer1 = np.concatenate([x2, cfm_col_vec, lifespan_col_vec], axis=1)
+        df1_layer1 = x1
+        df2_layer1 = x2
+        if cfm_input[0]:
+            df1_layer1 = np.concatenate([df1_layer1, cfm_col_vec], axis=1)
+        if lifespan_input[0]:
+            df1_layer1 = np.concatenate([df1_layer1, lifespan_col_vec], axis=1)
+        if cfm_input[1]:
+            df2_layer1 = np.concatenate([df2_layer1, cfm_col_vec], axis=1)
+        if lifespan_input[1]:
+            df2_layer1 = np.concatenate([df2_layer1, lifespan_col_vec], axis=1)
 
         return (
             torch.from_numpy(x1),

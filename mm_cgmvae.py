@@ -12,6 +12,7 @@ class MM_CGMVAE(nn.Module):
         
         ## add parameter initializations in main class
         self.M = len(input_dim)
+        self.input_dim = input_dim
         vae_list = []
         for m in range(self.M):
             if model_type == 'CGMVAE':
@@ -40,8 +41,8 @@ class MM_CGMVAE(nn.Module):
         # # add scaling factors for calculating combined loss across the two modalities 
         # self.vae1.like_scale = scale1
         # self.vae2.like_scale = scale2
-    
-    def forward(self, x, y, cfm, lifespan):
+
+    def forward(self, x, y):
         # forward pass through joint encoder distributions 
         # qz_xs stores posteriors qz_x for each modality 
         qz_xs = []
@@ -58,7 +59,7 @@ class MM_CGMVAE(nn.Module):
             # px_z is the self-reconstruction likelihood (diagonal of px_zs)
             # zs is the latent samples 
             #print(y[m].shape)
-            qz_x, px_z, zs, logsigma = vae(x[m], y, cfm, lifespan) 
+            qz_x, px_z, zs, logsigma = vae(x[m], y) 
             qz_xs.append(qz_x)
             zss.append(zs)
             ys.append(y)
@@ -140,9 +141,9 @@ class MM_CGMVAE(nn.Module):
                     "endpoints": torch.stack([sus, res], dim=0)
                 }
 
-    def moe_elbo_cgmvae_loss_train_osd(self, x_data, y_data, cfm, lifespan, layer1_data, beta, mode, osd_weight, d_target, temperature):
+    def moe_elbo_cgmvae_loss_train_osd(self, x_data, y_data, cfm, lifespan, layer1_data, beta, cfm_input, lifespan_input, d_target, temperature):
 
-        qz_xs, zss, px_zs = self.forward(x_data, y_data, cfm, lifespan)
+        qz_xs, zss, px_zs, logsigma = self.forward(x_data, y_data)
 
         encoder_loss = 0.0
         kls = []
@@ -167,14 +168,26 @@ class MM_CGMVAE(nn.Module):
             recon_loss = 0.0
             for m in range(self.M):
                 criterion_mse = nn.MSELoss(reduction='none')
-                rec_data_loss = criterion_mse(px_zs[encoder][m].loc, layer1_data[m])
                 scale = self.vaes[m].like_scale
-                loss_count = rec_data_loss.mean(dim=0)[0:-2].mean()
-                loss_cfm = rec_data_loss.mean(dim=0)[-2]
-                loss_lifespan = rec_data_loss.mean(dim=0)[-1]
-                mse_loss.append(loss_count.detach().cpu().numpy())
+                rec_data_loss = criterion_mse(px_zs[encoder][m].loc, layer1_data[m])
+                loss_cfm = torch.tensor(0.0).to(layer1_data[m].device)
+                loss_lifespan = torch.tensor(0.0).to(layer1_data[m].device)
+
+                if cfm_input[m] and lifespan_input[m]:
+                    loss_count = rec_data_loss.mean(dim=0)[0:-2].mean()
+                    loss_cfm = rec_data_loss.mean(dim=0)[-2]
+                    loss_lifespan = rec_data_loss.mean(dim=0)[-1]
+                elif cfm_input[m]: 
+                    loss_count = rec_data_loss.mean(dim=0)[0:-1].mean()
+                    loss_cfm = rec_data_loss.mean(dim=0)[-1]
+                elif lifespan_input[m]:
+                    loss_count = rec_data_loss.mean(dim=0)[0:-1].mean()
+                    loss_lifespan = rec_data_loss.mean(dim=0)[-1]
+                else: 
+                    loss_count = rec_data_loss.mean(dim=0).mean()
                 mse_cfm_loss.append(loss_cfm.detach().cpu().numpy())
                 mse_lifespan_loss.append(loss_lifespan.detach().cpu().numpy())
+                mse_loss.append(loss_count.detach().cpu().numpy())
 
                 total_recon = loss_count + loss_cfm + loss_lifespan
                 recon_loss += total_recon * scale
@@ -202,8 +215,8 @@ class MM_CGMVAE(nn.Module):
             "endpoints": torch.stack([sus, res], dim=0)
         }
 
-    def moe_elbo_vae_loss(self, x_data, y_data, cfm, lifespan, layer1_data, beta, d_target, temperature):
-        qz_xs, zss, px_zs, logsigmas = self.forward(x_data, y_data, cfm, lifespan)
+    def moe_elbo_vae_loss(self, x_data, y_data, cfm, cfm_input, lifespan_input, layer1_data, beta, d_target, temperature):
+        qz_xs, zss, px_zs, logsigmas = self.forward(x_data, y_data)
         encoder_loss = 0.0
         kls = []
         lpx_zs = []
@@ -224,8 +237,6 @@ class MM_CGMVAE(nn.Module):
                                             -2.34621337, 7.08688432, 10.69098765], device=mu.device, dtype=mu.dtype)
             prior_var = torch.tensor([36.0], device=mu.device, dtype=mu.dtype)
             # Standard, closed-form KL loss for Vanilla VAE where prior is N(prior_mean, prior_var)'
-            # var = torch.exp(logvar) 
-            # kl = 0.5 * torch.sum(var / prior_var + (mu - prior_mean)**2 / prior_var - 1 + torch.log(prior_var / var), dim=1)  # Sum over latent dimensions
             kl = (- 0.5 * (1.0 + logvar - torch.log(prior_var) - ((mu - prior_mean).pow(2) + logvar.exp()) / prior_var)).sum(dim=1)
             kl_loss = kl.mean() # Averaged over batch_size
             # track bin means for epoch 
@@ -234,14 +245,26 @@ class MM_CGMVAE(nn.Module):
             recon_loss = 0.0
             for m in range(self.M):
                 criterion_mse = nn.MSELoss(reduction='none')
-                rec_data_loss = criterion_mse(px_zs[encoder][m].loc, layer1_data[m])
                 scale = self.vaes[m].like_scale
-                loss_count = rec_data_loss.mean(dim=0)[0:-2].mean()
-                loss_cfm = rec_data_loss.mean(dim=0)[-2]
-                loss_lifespan = rec_data_loss.mean(dim=0)[-1]
-                mse_loss.append(loss_count.detach().cpu().numpy())
+                rec_data_loss = criterion_mse(px_zs[encoder][m].loc, layer1_data[m])
+                loss_cfm = torch.tensor(0.0).to(layer1_data[m].device)
+                loss_lifespan = torch.tensor(0.0).to(layer1_data[m].device)
+
+                if cfm_input[m] and lifespan_input[m]:
+                    loss_count = rec_data_loss.mean(dim=0)[0:-2].mean()
+                    loss_cfm = rec_data_loss.mean(dim=0)[-2]
+                    loss_lifespan = rec_data_loss.mean(dim=0)[-1]
+                elif cfm_input[m]: 
+                    loss_count = rec_data_loss.mean(dim=0)[0:-1].mean()
+                    loss_cfm = rec_data_loss.mean(dim=0)[-1]
+                elif lifespan_input[m]:
+                    loss_count = rec_data_loss.mean(dim=0)[0:-1].mean()
+                    loss_lifespan = rec_data_loss.mean(dim=0)[-1]
+                else: 
+                    loss_count = rec_data_loss.mean(dim=0).mean()
                 mse_cfm_loss.append(loss_cfm.detach().cpu().numpy())
                 mse_lifespan_loss.append(loss_lifespan.detach().cpu().numpy())
+                mse_loss.append(loss_count.detach().cpu().numpy())
 
                 total_recon = loss_count + loss_cfm + loss_lifespan
                 recon_loss += total_recon * scale
@@ -269,25 +292,46 @@ class MM_CGMVAE(nn.Module):
                 "endpoints": torch.stack([sus, res], dim=0)
                 }
     
-    def reconstruct(self, data, output_path, epoch, dataset_abbrev, physio_cols, mode, d_target, temperature):
+    def reconstruct(self, data, output_path, epoch, dataset_abbrev, physio_cols, mode, d_target, temperature, cfm_input, lifespan_input):
         device = next(self.parameters()).device
         df1_layer1 = data[0][0].to(device)
         df2_layer1 = data[1][0].to(device)
-        x1 = data[0][1].to(device)
-        x2 = data[1][1].to(device)
-        input_data = [x1, x2]
-
+        x_1 = data[0][1].to(device)
+        x_2 = data[1][1].to(device)
         y = data[0][2].to(device)
         cfm = data[0][3].to(device)
-        input_layers = [df1_layer1, df2_layer1]
         lifespan = data[0][4].to(device)
+
+        geno_cols = [str(i) for i in range(1, x_1.shape[-1] + 1)]
+        physio_cols = physio_cols[:-2]
+        
+        if cfm_input[0]: 
+            x_1 = torch.cat((x_1, cfm.view(cfm.size(0),1)), dim=1)
+        if cfm_input[1]:
+            x_2 = torch.cat((x_2, cfm.view(cfm.size(0),1)), dim=1)
+        if lifespan_input[0]: 
+            x_1 = torch.cat((x_1, lifespan.view(lifespan.size(0), 1)), dim=1)
+        if lifespan_input[1]: 
+            x_2 = torch.cat((x_2, lifespan.view(lifespan.size(0), 1)), dim=1)
+        input_data = [x_1, x_2]
+        input_layers = [df1_layer1, df2_layer1]
+
+        if cfm_input[0]:
+            geno_cols.append('cfm')
+        if cfm_input[1]:
+            physio_cols.append('cfm')
+        if lifespan_input[0]: 
+            geno_cols.append('lifespan')
+        if lifespan_input[1]: 
+            physio_cols.append('lifespan')
+
         reconstruction_loss = {}
         mse_loss = {}
         mse_cfm_loss = {}
         zss = []
         encoder_col = []
         for i, vae in enumerate(self.vaes):
-            mu, std, z, y, cfm = vae.encode(input_data[i], y, cfm, lifespan)
+            mu, std, z, y = vae.encode(input_data[i], y)
             zss.append(z)
             encoder_col.append(np.repeat(dataset_abbrev[i], z.shape[0]))
             latent_vectors = z.detach().cpu().numpy()
@@ -312,11 +356,11 @@ class MM_CGMVAE(nn.Module):
                 mse_cfm_loss[f'recon{dataset_abbrev[o]}_from_{dataset_abbrev[i]}'] = overall_mse.mean(dim=0)[-1].mean().detach().cpu().numpy()
                 recon = mean.detach().cpu().numpy()
                 recon_df = pd.DataFrame(recon)
+
                 if dataset_abbrev[o] == 'Physio':
                     recon_df.columns = physio_cols
                 else: 
-                    recon_df = recon_df.rename(columns={recon_df.columns[-2]: 'cfm'})
-                    recon_df = recon_df.rename(columns={recon_df.columns[-1]: 'lifespan'})
+                    recon_df.columns = geno_cols
                 recon_df['orig_lifespan'] = lifespan.detach().cpu().numpy()
                 recon_df['bin'] = y.detach().cpu().numpy()
                 recon_df['orig_cfm'] = cfm.detach().cpu().numpy()
@@ -334,7 +378,7 @@ class MM_CGMVAE(nn.Module):
             physio_proj['overlap'] = np.repeat(overlap_vals[1].detach().cpu().numpy(), len(physio_proj))
             physio_proj['corr'] = np.repeat(corr_vals[1].detach().cpu().numpy(), len(physio_proj))
             physio_proj.to_csv(os.path.join(output_path, f'Physio_phenotypic_projection_epoch{epoch}.csv'), index=False)
-            all_proj = pd.DataFrame(proj[2].detach().cpu().numpy(), columns = ['value', 'bin'])
+            all_proj = pd.DataFrame(proj[2].detach().cpu().numpy(), columns = ['value', 'bin']) 
             all_proj['encoder'] = np.concatenate(encoder_col, axis=0)
             all_proj['overlap'] = np.repeat(overlap_vals[2].detach().cpu().numpy(), all_proj.shape[0])
             all_proj['corr'] = np.repeat(corr_vals[2].detach().cpu().numpy(), all_proj.shape[0])
